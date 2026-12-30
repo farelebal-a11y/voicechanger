@@ -2,11 +2,16 @@
 #include <stdint.h>
 #include <math.h>
 #define N 4096
-#define WIN 1920.0f   /* 40 ms @48 kHz */
+#define DMIN 256.0f
+#define DMAX 1256.0f
+#define XF 240          /* crossfade 5 ms */
 #define PI 3.14159265f
 #define API __attribute__((visibility("default")))
 
-static float buf[N], phase, rphase;
+static float buf[N], dly = 600.0f, old_dly, rphase;
+static int fade;
+static float comb[512];
+static unsigned cpos;
 static unsigned wpos;
 static volatile float g_pitch = 1.0f, g_robot = 0.0f, g_gain = 1.0f;
 static volatile int g_on = 0, g_calls = 0;
@@ -24,6 +29,23 @@ static float tap(float delay) {
     return buf[i % N] * (1 - f) + buf[(i + 1) % N] * f;
 }
 
+/* cari jarak lompat yang gelombangnya paling mirip, supaya sambungan mulus */
+static float best_jump(float d, int dir) {
+    unsigned a = wpos + N - (unsigned)d;
+    float best = -2.0f; int bl = 480;
+    for (int L = 100; L <= 900; L += 2) {
+        unsigned b = a + N - dir * L;
+        float xy = 0, xx = 1, yy = 1;
+        for (int k = 0; k < 480; k += 3) {
+            float x = buf[(a - k + N) % N], y = buf[(b - k + N) % N];
+            xy += x * y; xx += x * x; yy += y * y;
+        }
+        float c = xy / sqrtf(xx * yy);
+        if (c > best + 0.02f) { best = c; bl = L; }
+    }
+    return (float)bl;
+}
+
 API void vc_dsp(uint32_t h, uint32_t ch, void *data, uint32_t len, void *user) {
     int16_t *s = (int16_t *)data;
     g_calls++;
@@ -34,18 +56,30 @@ API void vc_dsp(uint32_t h, uint32_t ch, void *data, uint32_t len, void *user) {
         buf[wpos % N] = x;
         float y = x;
         if (fabsf(ratio - 1.0f) > 0.001f) {
-            phase += (1.0f - ratio) / WIN;
-            phase -= floorf(phase);
-            float p2 = phase + 0.5f; if (p2 >= 1) p2 -= 1;
-            float w = sinf(PI * phase); w *= w;
-            y = tap(phase * WIN + 1) * w + tap(p2 * WIN + 1) * (1 - w);
+            y = tap(dly);
+            if (fade > 0) {
+                float m = (float)fade / XF;
+                y = y * (1 - m) + tap(old_dly) * m;
+                old_dly += 1.0f - ratio;
+                fade--;
+            }
+            dly += 1.0f - ratio;
+            if (!fade && (dly > DMAX || dly < DMIN)) {
+                int dir = dly > DMAX ? -1 : 1;   /* -1: delay dikurangi */
+                float L = best_jump(dly, dir);
+                old_dly = dly;
+                dly += dir * L;
+                fade = XF;
+            }
         }
-        if (robot > 0) {
-            y *= sinf(2 * PI * rphase);
-            rphase += robot / 48000.0f; if (rphase >= 1) rphase -= 1;
+        if (robot > 45) {            /* robot: gema pendek, tanpa dengung */
+            y = 0.6f * y + 0.55f * comb[cpos];
+            comb[cpos] = y;
+            cpos = (cpos + 1) % 384;
         }
         y *= gain;
-        if (y > 32767) y = 32767; if (y < -32768) y = -32768;
+        if (y > 32767) y = 32767;
+        if (y < -32768) y = -32768;
         s[n] = (int16_t)y;
         wpos = (wpos + 1) % N;
     }
