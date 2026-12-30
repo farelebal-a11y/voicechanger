@@ -1,0 +1,18 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          B=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          mkdir out
+          F="-shared -fPIC -O2 jni/vc.c -lm"
+          $B/armv7a-linux-androideabi21-clang $F -o out/libvc32.so
+          $B/aarch64-linux-android21-clang $F -Wl,-z,max-page-size=16384 -o out/libvc64.so
+          cp monetloader/voicechanger.lua out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voicechanger
+          path: out/
